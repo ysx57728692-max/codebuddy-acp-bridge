@@ -29,6 +29,14 @@ class CodeBuddyError(RuntimeError):
     """Raised when CodeBuddy returns an API or protocol error."""
 
 
+class CodeBuddyPromptTimeout(CodeBuddyError):
+    """Raised when the prompt stream exceeds the caller's wall-clock limit."""
+
+    def __init__(self, message: str, response: str) -> None:
+        super().__init__(message)
+        self.response = response
+
+
 def iter_sse_json(lines: Iterable[Any]) -> Iterator[JSONDict]:
     """Yield JSON objects from an SSE/NDJSON-ish stream.
 
@@ -154,10 +162,17 @@ class ACPClient:
             "initialize",
             {
                 "protocolVersion": 1,
-                "clientInfo": {"name": "codebuddy-acp-bridge", "version": "0.1.0"},
+                "clientInfo": {"name": "codebuddy-acp-bridge", "version": "0.2.0"},
                 "clientCapabilities": {
-                    "fs": {"readTextFile": True, "writeTextFile": True},
-                    "terminal": True,
+                    # Do NOT declare terminal/fs capabilities here.
+                    # This bridge does not implement server->client RPC request
+                    # handling (its rpc() SSE loop only processes session/update
+                    # notifications and matching RPC responses). If these are
+                    # True, the serve delegates Bash/file tool execution to the
+                    # client; the bridge silently skips those requests (id !=
+                    # request_id -> continue), causing an indefinite tool_executing
+                    # deadlock with no shell subprocess spawned. Leaving this
+                    # empty forces the serve to execute all tools server-side.
                 },
             },
         )
@@ -189,8 +204,10 @@ class ACPClient:
         session_id: str,
         text: str,
         on_update: Optional[Callable[[JSONDict], None]] = None,
+        max_wall_seconds: Optional[float] = None,
     ) -> str:
         chunks: List[str] = []
+        started_at = time.monotonic()
 
         def collect(message: JSONDict) -> None:
             chunk = extract_agent_text(message)
@@ -198,6 +215,11 @@ class ACPClient:
                 chunks.append(chunk)
             if on_update is not None:
                 on_update(message)
+            if max_wall_seconds is not None and time.monotonic() - started_at > max_wall_seconds:
+                raise CodeBuddyPromptTimeout(
+                    f"Prompt exceeded --max-wall-seconds={max_wall_seconds}",
+                    "".join(chunks),
+                )
 
         self.rpc(
             "session/prompt",
@@ -375,6 +397,15 @@ def parse_args(argv: List[str]) -> argparse.Namespace:
         action="store_true",
         help="Also print non-text ACP event updates to stderr for debugging.",
     )
+    parser.add_argument(
+        "--event-log",
+        help="Write raw ACP session/update events as JSON lines for debugging and post-run validation.",
+    )
+    parser.add_argument(
+        "--max-wall-seconds",
+        type=float,
+        help="Stop waiting for the prompt after this many wall-clock seconds and return any collected text.",
+    )
     return parser.parse_args(argv)
 
 
@@ -468,6 +499,13 @@ def main(argv: Optional[List[str]] = None) -> int:
         base_url=args.base_url,
         timeout=timeout,
     )
+    event_log_handle = None
+
+    def write_event(record: JSONDict) -> None:
+        if event_log_handle is None:
+            return
+        event_log_handle.write(json.dumps(record, ensure_ascii=False) + "\n")
+        event_log_handle.flush()
 
     try:
         if args.doctor:
@@ -475,6 +513,13 @@ def main(argv: Optional[List[str]] = None) -> int:
 
         prompt = prompt_from_args(args)
         validate_args(args, prompt)
+        if args.event_log:
+            event_log_path = os.path.abspath(args.event_log)
+            event_log_dir = os.path.dirname(event_log_path)
+            if event_log_dir:
+                os.makedirs(event_log_dir, exist_ok=True)
+            event_log_handle = open(event_log_path, "a", encoding="utf-8")
+            write_event({"type": "bridge_start", "time": time.time(), "cwd": os.path.abspath(args.cwd)})
         client.preflight(
             wait_login=args.wait_login,
             wait_login_seconds=args.wait_login_seconds,
@@ -494,7 +539,19 @@ def main(argv: Optional[List[str]] = None) -> int:
         if args.mode:
             client.set_mode(session_id, args.mode)
 
+        write_event(
+            {
+                "type": "bridge_session",
+                "time": time.time(),
+                "connectionId": connection_id,
+                "sessionId": session_id,
+                "model": args.model,
+                "mode": args.mode,
+            }
+        )
+
         def log_event(message: JSONDict) -> None:
+            write_event({"type": "session_update", "time": time.time(), "message": message})
             if not args.show_events:
                 return
             params = message.get("params")
@@ -504,7 +561,18 @@ def main(argv: Optional[List[str]] = None) -> int:
                 if kind != "agent_message_chunk":
                     print(f"[event] {kind}", file=sys.stderr)
 
-        response = client.prompt(session_id, prompt, on_update=log_event)
+        timed_out = False
+        try:
+            response = client.prompt(
+                session_id,
+                prompt,
+                on_update=log_event,
+                max_wall_seconds=args.max_wall_seconds,
+            )
+        except CodeBuddyPromptTimeout as exc:
+            timed_out = True
+            response = exc.response
+            write_event({"type": "bridge_timeout", "time": time.time(), "message": str(exc)})
 
         if args.json:
             print(
@@ -513,6 +581,8 @@ def main(argv: Optional[List[str]] = None) -> int:
                         "connectionId": connection_id,
                         "sessionId": session_id,
                         "response": response,
+                        "timedOut": timed_out,
+                        "eventLog": os.path.abspath(args.event_log) if args.event_log else None,
                     },
                     ensure_ascii=False,
                     indent=2,
@@ -520,10 +590,15 @@ def main(argv: Optional[List[str]] = None) -> int:
             )
         else:
             print(response)
+            if timed_out:
+                print("[codebuddy_acp_bridge] prompt timed out; inspect --event-log for captured events.", file=sys.stderr)
         return 0
     except CodeBuddyError as exc:
         print(f"codebuddy_acp_bridge: {exc}", file=sys.stderr)
         return 1
+    finally:
+        if event_log_handle is not None:
+            event_log_handle.close()
 
 
 if __name__ == "__main__":

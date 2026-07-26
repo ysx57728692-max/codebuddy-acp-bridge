@@ -2,6 +2,8 @@
 
 [English README](./README.md)
 
+当前版本：`0.2.0`
+
 CodeBuddy ACP Bridge 是一个可移植的 Agent Skill，用来让 Codex、Claude Code 或其他 AI 编程工具先规划任务，再通过本地 CodeBuddy Code 的 ACP 接口委派有边界的执行任务，最后收集结果并验收。
 
 它适合这样的工作流：
@@ -25,6 +27,8 @@ SKILL.md                              Agent Skill 指令
 scripts/codebuddy_acp_bridge.py       只依赖 Python 标准库的 ACP 客户端
 references/installation-targets.md    Codex、Claude Code 和其他工具的安装路径说明
 agents/openai.yaml                    可选的 Codex/OpenAI UI 元数据
+VERSION                               当前公开版本
+CHANGELOG.md                          版本变更记录
 ```
 
 ## 环境要求
@@ -65,6 +69,8 @@ PYTHONPYCACHEPREFIX=/tmp/codebuddy-acp-pycache \
 python3 scripts/codebuddy_acp_bridge.py \
   --cwd /path/to/project \
   --json \
+  --event-log /tmp/codebuddy-acp-events.jsonl \
+  --max-wall-seconds 120 \
   "Only reply: PONG from CodeBuddy."
 ```
 
@@ -123,6 +129,24 @@ AI 应该：
 3. 只把有边界的执行任务发给 CodeBuddy。
 4. 读取 CodeBuddy 返回后再判断结果是否合格。
 
+## 工具执行边界
+
+`0.2.0` 版本会刻意保持 ACP `clientCapabilities` 为空。这个 bridge 没有实现 server-to-client JSON-RPC 请求处理，也就是说它不能替 CodeBuddy 响应终端或文件工具请求。如果声明 `terminal` 或 `fs`，CodeBuddy 可能把 Bash/文件执行委托给 bridge，导致任务卡在 `tool_executing`。
+
+除非后续完整实现并测试 server-to-client RPC 响应，否则应该让工具执行保留在 CodeBuddy server 侧。
+
+需要验证工具执行时，建议使用：
+
+```bash
+PYTHONPYCACHEPREFIX=/tmp/codebuddy-acp-pycache \
+python3 scripts/codebuddy_acp_bridge.py \
+  --cwd /path/to/project \
+  --json \
+  --event-log /tmp/codebuddy-acp-events.jsonl \
+  --max-wall-seconds 120 \
+  "运行有边界的验证任务，并报告结果。"
+```
+
 ## 安全说明
 
 - 除非用户明确批准其他端点，否则 `--base-url` 应指向可信的本地 CodeBuddy 服务。
@@ -146,6 +170,8 @@ codebuddy --serve --port 8080 --session-id my-session
 ```
 
 如果模型选择失败，去掉 `--model` 重试，或选择 CodeBuddy UI 中可见的模型。
+
+如果 Bash 或文件工具看起来卡住，请先确认正在使用 `0.2.0` 或更新版本，并且没有重新在 ACP `clientCapabilities` 里加入 `terminal` 或 `fs`。
 
 ## 许可证
 

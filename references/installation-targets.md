@@ -12,6 +12,8 @@ codebuddy-acp-bridge/
   agents/openai.yaml
   scripts/codebuddy_acp_bridge.py
   references/installation-targets.md
+  VERSION
+  CHANGELOG.md
 ```
 
 Keep the folder name and `name:` frontmatter as `codebuddy-acp-bridge`.

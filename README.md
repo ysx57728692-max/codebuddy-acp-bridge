@@ -2,6 +2,8 @@
 
 [中文说明](./README.zh-CN.md)
 
+Current version: `0.2.0`
+
 CodeBuddy ACP Bridge is a portable Agent Skill that lets Codex, Claude Code, or another AI coding agent plan a task, delegate bounded execution to a local CodeBuddy Code session through ACP, then collect and validate the result.
 
 It is designed for the workflow:
@@ -25,6 +27,8 @@ SKILL.md                              Agent Skill instructions
 scripts/codebuddy_acp_bridge.py       Standard-library ACP client
 references/installation-targets.md    Install paths for Codex, Claude Code, and other tools
 agents/openai.yaml                    Optional Codex/OpenAI UI metadata
+VERSION                               Current public version
+CHANGELOG.md                          Release notes
 ```
 
 ## Requirements
@@ -65,6 +69,8 @@ PYTHONPYCACHEPREFIX=/tmp/codebuddy-acp-pycache \
 python3 scripts/codebuddy_acp_bridge.py \
   --cwd /path/to/project \
   --json \
+  --event-log /tmp/codebuddy-acp-events.jsonl \
+  --max-wall-seconds 120 \
   "Only reply: PONG from CodeBuddy."
 ```
 
@@ -123,6 +129,24 @@ The agent should:
 3. Send only the bounded executor task to CodeBuddy.
 4. Review CodeBuddy's returned result before answering.
 
+## Tool Execution Boundary
+
+Version `0.2.0` intentionally leaves ACP `clientCapabilities` empty. The bridge does not implement server-to-client JSON-RPC request handling for terminal or file tools, so declaring `terminal` or `fs` would make CodeBuddy delegate Bash/file execution to the bridge and can leave the run stuck in `tool_executing`.
+
+Keep tool execution on the CodeBuddy server side unless you also implement and test server-to-client RPC responses in the bridge.
+
+For tool-heavy validation runs, prefer:
+
+```bash
+PYTHONPYCACHEPREFIX=/tmp/codebuddy-acp-pycache \
+python3 scripts/codebuddy_acp_bridge.py \
+  --cwd /path/to/project \
+  --json \
+  --event-log /tmp/codebuddy-acp-events.jsonl \
+  --max-wall-seconds 120 \
+  "Run the bounded validation task and report the result."
+```
+
 ## Safety Notes
 
 - Keep `--base-url` pointed at a trusted local CodeBuddy server unless the user explicitly approves another endpoint.
@@ -146,6 +170,8 @@ Open http://127.0.0.1:8080/ and complete scan/login.
 ```
 
 If model selection fails, rerun without `--model` or choose a model that is visible in your CodeBuddy UI.
+
+If a Bash or file tool appears stuck, make sure you are running version `0.2.0` or newer and do not reintroduce `terminal` or `fs` entries under ACP `clientCapabilities`.
 
 ## License
 

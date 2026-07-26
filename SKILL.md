@@ -7,6 +7,8 @@ description: Delegate execution from Codex, Claude Code, or another AI coding ag
 
 Use this skill to make the current AI agent act as planner/reviewer while local CodeBuddy acts as executor.
 
+Current public version: `0.2.0`.
+
 ## Core Workflow
 
 1. Clarify the user's goal and define acceptance criteria.
@@ -39,6 +41,12 @@ codebuddy --serve --port 8080 --session-id my-session
 7. Read CodeBuddy's returned visible text.
 8. Validate the result against the acceptance criteria.
 9. If the result is incomplete, refine the executor prompt and rerun, or finish the missing work locally when safer.
+
+## Role Boundary
+
+The current AI agent is responsible for planning, task decomposition, acceptance criteria, safety boundaries, final validation, focused fixes, tests, and deciding whether work is ready to submit.
+
+CodeBuddy is responsible for bounded executor work such as bulk inspection, code generation, documentation generation, or command/tool execution inside the approved scope.
 
 ## Executor Prompt Contract
 
@@ -98,11 +106,32 @@ Use these options when helpful:
 --wait-login                       wait while the user scans/logs in
 --open-login                       open the local CodeBuddy login page
 --show-events                      print ACP event kinds to stderr
+--event-log /tmp/codebuddy-acp-events.jsonl
+                                   write raw ACP session/update events as JSON Lines
+--max-wall-seconds 120             stop waiting after the wall-clock budget and return collected text
 ```
 
 Prefer `--mode plan` for first passes and risky tasks. Use edit-capable modes only when the user requested implementation and the subtask is clearly bounded.
 
 Never use `--mode bypassPermissions` or `--mode fullAccess` unless the user explicitly approved that risk. The script blocks these modes unless `--allow-risky-mode` is provided.
+
+For tool-heavy tasks, use `--event-log` and `--max-wall-seconds` so the planner can inspect partial progress and diagnose stuck runs:
+
+```bash
+PYTHONPYCACHEPREFIX=/tmp/codebuddy-acp-pycache \
+python3 scripts/codebuddy_acp_bridge.py \
+  --cwd /path/to/project \
+  --json \
+  --event-log /tmp/codebuddy-acp-events.jsonl \
+  --max-wall-seconds 120 \
+  "<bounded executor prompt>"
+```
+
+## ACP Capability Boundary
+
+Do not add `terminal` or `fs` entries to ACP `clientCapabilities` unless the bridge also implements server-to-client JSON-RPC request handling and replies to those requests.
+
+This bridge intentionally leaves `clientCapabilities` empty. CodeBuddy should execute Bash and file tools on the server side. If the bridge declares terminal/file capabilities without implementing the matching RPC handlers, CodeBuddy can delegate tool execution to the bridge and wait forever in `tool_executing`.
 
 ## Login Handling
 
@@ -123,6 +152,7 @@ Do not try to solve login by editing files or guessing tokens.
 - Keep executor prompts scoped. Do not send secrets, tokens, payment details, or unrelated private data to CodeBuddy.
 - Keep `--base-url` pointed at the user's trusted local CodeBuddy server unless they explicitly approve another endpoint.
 - If CodeBuddy asks for permissions or user input, report that back to the user instead of guessing.
+- If Bash or file tools appear stuck, check that the bridge is version `0.2.0` or newer and that ACP `clientCapabilities` remains empty.
 
 ## Model Selection
 
