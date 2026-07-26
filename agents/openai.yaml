@@ -1,0 +1,7 @@
+interface:
+  display_name: "CodeBuddy ACP Bridge"
+  short_description: "Delegate planned work to local CodeBuddy"
+  default_prompt: "Use $codebuddy-acp-bridge to delegate this task to local CodeBuddy, wait for login if needed, then validate the result."
+
+policy:
+  allow_implicit_invocation: true
